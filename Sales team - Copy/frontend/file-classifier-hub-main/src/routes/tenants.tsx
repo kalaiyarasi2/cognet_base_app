@@ -29,6 +29,7 @@ interface TenantRecord {
 
 const ALL_MODULES = [
   // Sales Category
+  { code: "WCUW", name: "WCUW", desc: "Workers Compensation Underwriting (Loss Run, ACORD 130 & Modifier)" },
   { code: "ACCORD", name: "Accord 130", desc: "Worker Compensation PDF Processing (Sales)" },
   { code: "LOSS_RUN", name: "Loss Run", desc: "Insurance Claims & Plan Comparison (Sales)" },
   { code: "BENEFITS_UW", name: "Benefits Underwriting", desc: "Automated Census Creation, Multi-Document Invoice Reconciliation & Carrier Routing" },
@@ -367,7 +368,7 @@ function TenantManagementPage() {
                       <Layers className="w-3.5 h-3.5 text-blue-500" /> 1. Enable System Modules (Automation)
                     </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {ALL_MODULES.filter(m => ["ACCORD", "LOSS_RUN", "INVOICE", "RPVE", "SBC", "RE", "BANK_STATEMENT", "VENDOR_INVOICE", "ASTRYA_INVOICE", "SOP_SUMMARY"].includes(m.code)).map((mod) => {
+                      {ALL_MODULES.filter(m => ["WCUW", "ACCORD", "LOSS_RUN", "BENEFITS_UW", "INVOICE", "RPVE", "SBC", "RE", "BANK_STATEMENT", "VENDOR_INVOICE", "ASTRYA_INVOICE", "SOP_SUMMARY"].includes(m.code)).map((mod) => {
                         const isChecked = selectedModules.includes(mod.code);
                         return (
                           <div

@@ -97,6 +97,9 @@ function LogsPage() {
     OUTLOOK: "bg-sky-500/15 text-sky-500 border-sky-500/30",
     DRIVE: "bg-teal-500/15 text-teal-500 border-teal-500/30",
     BENEFITS_UW: "bg-emerald-500/15 text-emerald-500 border-emerald-500/30",
+    WCUW: "bg-cyan-500/15 text-cyan-500 border-cyan-500/30",
+    "Summary & Chatbot": "bg-violet-500/15 text-violet-500 border-violet-500/30",
+    SOP_SUMMARY: "bg-violet-500/15 text-violet-500 border-violet-500/30",
   };
 
   return (

@@ -598,8 +598,10 @@ def _write_to_db(
             existing_row = cursor.fetchone()
             if existing_row:
                 existing_id, existing_poc = existing_row
-                generic_names = {"Gpu_server", "general_poc", "unknown", ""}
-                if existing_poc in generic_names and poc_name and poc_name not in generic_names:
+                generic_names = {"gpu_server", "general_poc", "unknown", ""}
+                existing_poc_norm = (existing_poc or "").strip().lower()
+                poc_norm = (poc_name or "").strip().lower()
+                if existing_poc_norm in generic_names and poc_norm not in generic_names:
                     # Upgrade session's POC from generic router to specific extractor
                     cursor.execute("""
                         UPDATE token_file_summary SET poc_name = ? WHERE id = ?
@@ -607,8 +609,8 @@ def _write_to_db(
                     cursor.execute("""
                         UPDATE token_calls SET poc_name = ? WHERE file_name = ? AND session_id = ?
                     """, (poc_name, file_name, sid))
-                elif existing_poc and existing_poc not in generic_names:
-                    # Keep the established POC for all subsequent calls in this run
+                elif existing_poc_norm not in generic_names and poc_norm in generic_names:
+                    # Keep the established POC when a sub-call passes a generic POC name
                     poc_name = existing_poc
 
             # 1. Insert individual call record
@@ -755,8 +757,19 @@ def track_usage(
         ctx = get_context()
         stack_info = _inspect_stack_for_context()
 
+        _generic_pocs = {"gpu_server", "general_poc", "unknown", ""}
+        ctx_poc = (ctx.get("poc_name") or "").strip()
+        req_poc = (poc_name or "").strip()
+        same_or_compatible_ctx = (
+            not ctx_poc
+            or not req_poc
+            or ctx_poc.lower() in _generic_pocs
+            or req_poc.lower() in _generic_pocs
+            or ctx_poc.lower() == req_poc.lower()
+        )
+
         if _is_placeholder_filename(file_name):
-            if ctx.get("file_name") and not _is_placeholder_filename(ctx.get("file_name")):
+            if same_or_compatible_ctx and ctx.get("file_name") and not _is_placeholder_filename(ctx.get("file_name")):
                 file_name = ctx["file_name"]  # type: ignore[assignment]
             elif stack_info.get("file_name"):
                 file_name = stack_info["file_name"]  # type: ignore[assignment]
@@ -773,15 +786,18 @@ def track_usage(
         if (not step_name or step_name in ("extraction", "llm_call")) and stack_info.get("step_name"):
             step_name = stack_info["step_name"]  # type: ignore[assignment]
 
-        if (not poc_name or poc_name == "unknown") and ctx.get("poc_name"):
-            poc_name = ctx["poc_name"]  # type: ignore[assignment]
+        # Inherit specific context POC (e.g. WCUW) when the caller uses a generic POC name (e.g. Gpu_server / GPU_SERVER / unknown)
+        if req_poc.lower() in _generic_pocs and ctx_poc and ctx_poc.lower() not in _generic_pocs:
+            poc_name = ctx_poc
+        elif (not poc_name or poc_name == "unknown") and ctx_poc:
+            poc_name = ctx_poc
 
         timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         now_ts = time.time()
 
         # Resolve unique per-run session_id (using date-time)
         if not session_id:
-            if ctx.get("session_id"):
+            if same_or_compatible_ctx and ctx.get("session_id"):
                 session_id = ctx["session_id"]
             else:
                 auto_entry = _AUTO_FILE_SESSIONS.get(file_name)

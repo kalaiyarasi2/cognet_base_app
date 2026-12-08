@@ -95,6 +95,75 @@ function getDownloadUrl(path: string | null | undefined): string {
   return `${base}/api/benefits-uw${clean}`;
 }
 
+async function downloadDeliverableWithRetry(
+  url: string,
+  fallbackFilename?: string | null,
+  maxRetries: number = 2,
+): Promise<void> {
+  if (!url || url === "#") return;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+
+      if (resp.ok) {
+        const blob = await resp.blob();
+        if (blob.size === 0) {
+          throw new Error("Empty file received from server");
+        }
+
+        let filename = fallbackFilename || "";
+        const cd = resp.headers.get("content-disposition") || "";
+        const utf8Match = cd.match(/filename\*=UTF-8''([^;]+)/i);
+        const asciiMatch = cd.match(/filename="?([^";]+)"?/i);
+        if (utf8Match?.[1]) {
+          filename = decodeURIComponent(utf8Match[1]);
+        } else if (asciiMatch?.[1]) {
+          filename = asciiMatch[1];
+        }
+        if (!filename) {
+          const urlPart = url.split("/").pop()?.split("?")[0] || "download";
+          try {
+            filename = decodeURIComponent(urlPart);
+          } catch {
+            filename = urlPart;
+          }
+        }
+
+        const blobUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 30000);
+        return;
+      }
+
+      const isTransient = resp.status === 502 || resp.status === 503 || resp.status === 504;
+      lastError = new Error(`Download failed with HTTP ${resp.status}`);
+      if (!isTransient || attempt === maxRetries) {
+        throw lastError;
+      }
+    } catch (err) {
+      lastError = err;
+      if (attempt === maxRetries) {
+        throw lastError;
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+  }
+
+  throw lastError || new Error("Download failed");
+}
+
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -258,8 +327,27 @@ function BenefitsUWPage() {
   const [modalText, setModalText] = useState<string>("");
   const [modalCharCount, setModalCharCount] = useState<number>(0);
   const [modalLoading, setModalLoading] = useState<boolean>(false);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleDownloadDeliverable = async (
+    key: string,
+    path: string | null | undefined,
+    fallbackFilename?: string | null,
+  ) => {
+    const url = getDownloadUrl(path);
+    if (!url || url === "#" || downloadingKey) return;
+    setDownloadingKey(key);
+    try {
+      await downloadDeliverableWithRetry(url, fallbackFilename);
+    } catch (err: any) {
+      console.error("Deliverable download error:", err);
+      toast.error(`Download failed: ${err?.message || "Please try again."}`);
+    } finally {
+      setDownloadingKey(null);
+    }
+  };
 
   // Detected prospect name from pipeline result or staged files
   const detectedProspectName = useMemo(() => {
@@ -1155,63 +1243,99 @@ function BenefitsUWPage() {
 
                 {/* Dedicated Action Buttons Row - Generous padding and clean layout */}
                 <div className="pt-2 border-t border-emerald-500/20 flex flex-wrap items-center gap-2.5">
-                  {(result.download_all_zip_url || result.all_zip_filename || result.output_filename) && (
-                    <a
-                      href={getDownloadUrl(
-                        result.download_all_zip_url ||
-                        (result.all_zip_filename
-                          ? `/api/download/${result.all_zip_filename}`
-                          : `/api/download/All_Deliverables_${result.output_filename
-                            .replace(/\.[^/.]+$/, "")
-                            .replace(/^(?:Marsh_Census_|RAPT_Census_|Exceptions_Audit_)/, "")}.zip`)
-                      )}
-                      download
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0"
-                    >
-                      <Archive className="w-3.5 h-3.5" />
-                      Download all
-                    </a>
-                  )}
+                  {(result.download_all_zip_url || result.all_zip_filename || result.output_filename) && (() => {
+                    const fallbackZipName =
+                      result.all_zip_filename ||
+                      `All_Deliverables_${(result.output_filename || "")
+                        .replace(/\.[^/.]+$/, "")
+                        .replace(/^(?:Marsh_Census_|RAPT_Census_|Exceptions_Audit_)/, "")}.zip`;
+                    const zipPath =
+                      result.download_all_zip_url ||
+                      `/api/download/${encodeURIComponent(fallbackZipName)}`;
+                    return (
+                      <button
+                        type="button"
+                        disabled={downloadingKey === "all_zip"}
+                        onClick={() => handleDownloadDeliverable("all_zip", zipPath, fallbackZipName)}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
+                      >
+                        {downloadingKey === "all_zip" ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Archive className="w-3.5 h-3.5" />
+                        )}
+                        Download all
+                      </button>
+                    );
+                  })()}
 
-                  <a
-                    href={getDownloadUrl(result.download_xlsx_url)}
-                    download
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0"
+                  <button
+                    type="button"
+                    disabled={downloadingKey === "xlsx"}
+                    onClick={() =>
+                      handleDownloadDeliverable("xlsx", result.download_xlsx_url, result.output_filename)
+                    }
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    {downloadingKey === "xlsx" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
                     Download Census (.xlsx)
-                  </a>
+                  </button>
 
                   {result.download_sbu_url && (
-                    <a
-                      href={getDownloadUrl(result.download_sbu_url)}
-                      download
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0"
+                    <button
+                      type="button"
+                      disabled={downloadingKey === "sbu"}
+                      onClick={() =>
+                        handleDownloadDeliverable("sbu", result.download_sbu_url, result.sbu_filename)
+                      }
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      {downloadingKey === "sbu" ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
                       SBU Census (.xlsx)
-                    </a>
+                    </button>
                   )}
 
                   {result.download_email_url && (
-                    <a
-                      href={getDownloadUrl(result.download_email_url)}
-                      download
-                      className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold shadow-xs transition-colors shrink-0"
+                    <button
+                      type="button"
+                      disabled={downloadingKey === "email"}
+                      onClick={() =>
+                        handleDownloadDeliverable("email", result.download_email_url, result.email_filename)
+                      }
+                      className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-60 text-foreground text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
                     >
-                      <Mail className="w-3.5 h-3.5 text-muted-foreground" />
+                      {downloadingKey === "email" ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-muted-foreground" />
+                      ) : (
+                        <Mail className="w-3.5 h-3.5 text-muted-foreground" />
+                      )}
                       Email (.txt)
-                    </a>
+                    </button>
                   )}
 
-                  <a
-                    href={getDownloadUrl(result.download_txt_url)}
-                    download
-                    className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold shadow-xs transition-colors shrink-0"
+                  <button
+                    type="button"
+                    disabled={downloadingKey === "txt"}
+                    onClick={() =>
+                      handleDownloadDeliverable("txt", result.download_txt_url, result.txt_filename)
+                    }
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-60 text-foreground text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
                   >
-                    <FileText className="w-3.5 h-3.5 text-muted-foreground" />
+                    {downloadingKey === "txt" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-muted-foreground" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5 text-muted-foreground" />
+                    )}
                     Exceptions (.txt)
-                  </a>
+                  </button>
                 </div>
               </div>
 

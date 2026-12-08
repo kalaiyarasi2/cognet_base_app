@@ -721,7 +721,11 @@ from fastapi import File, UploadFile
 @app.post("/api/gpu/extract", tags=["GPU Extract"])
 async def gpu_extract_proxy(request: Request, file: UploadFile = File(...)):
     """Direct proxy bridge for GPU document extraction."""
-    processed_by = request.headers.get("X-Processed-By")
+    processed_by = (
+        request.headers.get("X-Processed-By")
+        or request.headers.get("X-User-Email")
+        or request.headers.get("x-user-email")
+    )
     if not processed_by:
         try:
             form = await request.form()
@@ -730,10 +734,13 @@ async def gpu_extract_proxy(request: Request, file: UploadFile = File(...)):
             pass
     processed_by = processed_by or "SYSTEM"
 
+    _tenant_hdr = (request.headers.get("X-Tenant-ID") or request.headers.get("x-tenant-id") or "").strip().upper()
+    _log_mod = _tenant_hdr if (_tenant_hdr and _tenant_hdr != "DEFAULT") else "GPU_EXTRACTION"
+
     try:
         try:
             from database.poc_db import log_universal
-            log_universal("GPU_EXTRACTION", "extract", file.filename, "STARTED", "Processing document", processed_by)
+            log_universal(_log_mod, "extract", file.filename, "STARTED", "Processing document", processed_by)
         except Exception:
             pass
 
@@ -766,13 +773,13 @@ async def gpu_extract_proxy(request: Request, file: UploadFile = File(...)):
             if "error" in result:
                 try:
                     from database.poc_db import log_universal
-                    log_universal("GPU_EXTRACTION", "extract", file.filename, "FAILED", result["error"], processed_by)
+                    log_universal(_log_mod, "extract", file.filename, "FAILED", result["error"], processed_by)
                 except Exception:
                     pass
             else:
                 try:
                     from database.poc_db import log_universal
-                    doc_type = result.get("type", "GPU_EXTRACTION")
+                    doc_type = _tenant_hdr if (_tenant_hdr and _tenant_hdr != "DEFAULT") else result.get("type", "GPU_EXTRACTION")
                     pages = result.get("pages", 0)
                     log_universal(doc_type, "extract", file.filename, "SUCCESS", f"Extracted {pages} pages", processed_by)
                 except Exception:
@@ -784,7 +791,7 @@ async def gpu_extract_proxy(request: Request, file: UploadFile = File(...)):
         traceback.print_exc()
         try:
             from database.poc_db import log_universal
-            log_universal("GPU_EXTRACTION", "extract", file.filename if file else "unknown", "FAILED", str(e), processed_by)
+            log_universal(_log_mod, "extract", file.filename if file else "unknown", "FAILED", str(e), processed_by)
         except Exception:
             pass
         return JSONResponse(status_code=500, content={"status": "error", "error": str(e)})
@@ -905,7 +912,8 @@ if __name__ == "__main__":
     # Silence the chatty watchfiles logger
     logging.getLogger("watchfiles.main").setLevel(logging.WARNING)
     
-    print(f"[INFO] Launching API server on {host}:{port} (IIS HttpPlatformHandler: {bool(iis_port)})")
+    keep_alive_timeout = int(os.getenv("UVICORN_TIMEOUT_KEEP_ALIVE", "180"))
+    print(f"[INFO] Launching API server on {host}:{port} (IIS HttpPlatformHandler: {bool(iis_port)}, timeout_keep_alive={keep_alive_timeout}s)")
     
     # Run uvicorn with reload exclusions so it ignores DB/log file changes
     uvicorn.run(
@@ -914,6 +922,7 @@ if __name__ == "__main__":
         port=port, 
         reload=is_reload,
         reload_excludes=["*.log", "*.db", "*.sqlite", "*.sqlite3", "database/*", "logs/*", "temp_uploads/*"],
+        timeout_keep_alive=keep_alive_timeout,
         log_level="info",
         access_log=True,
     )

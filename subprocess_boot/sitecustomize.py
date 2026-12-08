@@ -19,6 +19,7 @@ try:
         poc_name = "general_poc"
         file_name = "document"
         step_name = "llm_call"
+        found_step = False
 
         try:
             frame = sys._getframe(2)
@@ -27,53 +28,73 @@ try:
                 if co_file and "sitecustomize" not in co_file and "prompt_cache_manager" not in co_file and "openai" not in co_file.lower():
                     p_str = str(Path(co_file).resolve())
                     # Stack frame path is the ground truth
-                    if "Renewal_process" in p_str:
-                        poc_name = "RENEWAL_PROCESS"
-                    elif "\\rpve\\" in p_str.lower() or "/rpve/" in p_str.lower():
-                        poc_name = "RPVE"
-                    elif "Parity_setup" in p_str:
-                        poc_name = "PARITY_SETUP"
-                    elif "base-claim" in p_str.lower():
-                        poc_name = "BASE-CLAIM"
-                    elif "Invoice-to-excel" in p_str:
-                        poc_name = "INVOICE_EXCEL"
-                    elif "Payroll_extractor" in p_str:
-                        poc_name = "PAYROLL"
-                    elif "summary & chatbot" in p_str:
-                        poc_name = "SOP SUMMARIZER"
-                    elif "Notice-extraction" in p_str:
-                        poc_name = "NOTICE_EXTRACTION"
-                    elif "Gpu_server" in p_str:
-                        poc_name = "GPU_SERVER"
+                    if poc_name == "general_poc":
+                        if "Renewal_process" in p_str:
+                            poc_name = "RENEWAL_PROCESS"
+                        elif "\\rpve\\" in p_str.lower() or "/rpve/" in p_str.lower():
+                            poc_name = "RPVE"
+                        elif "Parity_setup" in p_str:
+                            poc_name = "PARITY_SETUP"
+                        elif "base-claim" in p_str.lower():
+                            poc_name = "BASE-CLAIM"
+                        elif "Invoice-to-excel" in p_str:
+                            poc_name = "INVOICE_EXCEL"
+                        elif "Payroll_extractor" in p_str:
+                            poc_name = "PAYROLL"
+                        elif "summary & chatbot" in p_str:
+                            poc_name = "SOP SUMMARIZER"
+                        elif "Notice-extraction" in p_str:
+                            poc_name = "NOTICE_EXTRACTION"
+                        elif "modifier_poc" in p_str.lower():
+                            poc_name = "MODIFIER"
+                        elif "Gpu_server" in p_str:
+                            poc_name = "GPU_SERVER"
 
-                    step_name = frame.f_code.co_name or step_name
+                    if not found_step and frame.f_code.co_name and not frame.f_code.co_name.startswith("<"):
+                        step_name = frame.f_code.co_name
+                        found_step = True
 
                     # Look for filename in local variables
-                    f_locals = frame.f_locals
-                    for key in ("file_name", "filename", "safe_filename", "pdf_path", "file_path", "working_path", "census_name"):
-                        val = f_locals.get(key)
-                        if val and isinstance(val, (str, Path)):
-                            candidate = os.path.basename(str(val)).strip()
-                            if candidate and not any(candidate.lower().endswith(ext) for ext in ('.py', '.pyc')):
-                                file_name = candidate
-                                break
+                    if file_name == "document":
+                        f_locals = frame.f_locals
+                        for key in ("file_name", "filename", "safe_filename", "pdf_path", "file_path", "working_path", "census_name"):
+                            val = f_locals.get(key)
+                            if val and isinstance(val, (str, Path)):
+                                candidate = os.path.basename(str(val)).strip()
+                                if candidate and not any(candidate.lower().endswith(ext) for ext in ('.py', '.pyc')):
+                                    file_name = candidate
+                                    break
                     if poc_name != "general_poc" and file_name != "document":
                         break
                 frame = frame.f_back
         except Exception:
             pass
 
-        # If file_name is still placeholder, check context/env
-        if file_name == "document":
-            try:
-                from core.universal_token_monitor import get_context
-                ctx = get_context()
+        # Respect explicit active context (e.g. WCUW wrapping GPU_SERVER/MODIFIER),
+        # and avoid leaking stale context across unrelated POCs.
+        try:
+            from core.universal_token_monitor import get_context
+            ctx = get_context()
+            ctx_poc = (ctx.get("poc_name") or "").strip()
+            generic_pocs = {"gpu_server", "general_poc", "unknown", ""}
+
+            # If an orchestrator/tenant (like WCUW) set a specific poc_name, keep it for GPU/Modifier/generic calls
+            if ctx_poc and ctx_poc.lower() not in generic_pocs and poc_name.lower() in (generic_pocs | {"modifier"}):
+                poc_name = ctx_poc
+
+            same_or_compatible = (
+                not ctx_poc
+                or ctx_poc.lower() in generic_pocs
+                or poc_name.lower() in generic_pocs
+                or ctx_poc.lower() == poc_name.lower()
+            )
+            if file_name == "document" and same_or_compatible:
                 if ctx.get("file_name"):
                     file_name = ctx["file_name"]
                 elif os.environ.get("COGNET_ACTIVE_FILE_NAME"):
                     file_name = os.environ["COGNET_ACTIVE_FILE_NAME"]
-            except Exception:
-                pass
+        except Exception:
+            pass
 
         return poc_name, file_name, step_name
 
